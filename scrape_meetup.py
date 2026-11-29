@@ -13,13 +13,13 @@ import ssl
 import sys
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
 DEFAULT_EVENTS_URL = "https://www.meetup.com/futsal-ijburg/events/"
 DEFAULT_OUTPUT = Path(__file__).with_name("matches.txt")
-USER_AGENT = "Mozilla/5.0 (compatible; ijburg-futsal-roster/1.0)"
+GRAPHQL_URL = "https://api.meetup.com/gql-ext"
+USER_AGENT ="Mozilla/5.0 (compatible; ijburg-futsal-roster/1.0)"
 RSVPS_PER_PAGE = 100
 
 
@@ -163,8 +163,11 @@ def discover_next_event(events_url: str) -> dict[str, Any]:
 
 
 def graphql_url(events_url: str) -> str:
-    parsed = urlsplit(events_url)
-    return f"{parsed.scheme}://{parsed.netloc}/gql2"
+    # The website's own endpoint (www.meetup.com/gql2) has refused requests
+    # without a browser session since late November 2026 (HTTP 403). Meetup's
+    # public GraphQL API serves the same RSVP query without logging in.
+    del events_url
+    return GRAPHQL_URL
 
 
 def fetch_registered_players(
