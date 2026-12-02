@@ -193,8 +193,10 @@ def parse_ratings(text: str) -> tuple[dict[str, Rating], list[str]]:
     return ratings, warnings
 
 
-def load_ratings() -> tuple[dict[str, Rating], list[str], str]:
+def load_ratings(path: Path | None = None) -> tuple[dict[str, Rating], list[str], str]:
     """Return (ratings, warnings, where they came from)."""
+    if path is not None:
+        return *parse_ratings(path.read_text(encoding="utf-8")), path.name
     secret = os.environ.get("PLAYER_RATINGS")
     if secret and secret.strip():
         return *parse_ratings(secret), "PLAYER_RATINGS secret"
@@ -472,8 +474,26 @@ def report(day: str, players: list[Player], suggestions: list[Candidate],
     return "\n".join(lines).rstrip() + "\n"
 
 
-def as_json(day: str, suggestions: list[Candidate], warnings: list[str]) -> str:
-    """Structured output for a scheduler that writes the email: only the teams."""
+def never_pairs_total(players: list[Player]) -> int:
+    return sum(b.key in a.never_with for a, b in combinations(players, 2))
+
+
+def balance_json(c: Candidate, total_pairs: int) -> dict:
+    """Team totals only (no individual tiers or positions)."""
+    def side(m: Metrics) -> dict:
+        return {"strength": round(m.strength, 2), "defenders": m.defenders, "strikers": m.strikers,
+                "ppm": round(m.ppm, 2), "gdpm": round(m.gdpm, 2), "newcomers": m.newcomers,
+                "appearances": m.appearances, "played_together_before": m.familiar}
+    return {"red": side(c.red_m), "blue": side(c.blue_m),
+            "never_together_pairs_total": total_pairs,
+            "never_together_pairs_split": total_pairs - c.clashes}
+
+
+def as_json(day: str, suggestions: list[Candidate], warnings: list[str],
+            players: list[Player] | None = None) -> str:
+    """Structured output for a scheduler that writes the email."""
+    players = players or []
+    total_pairs = never_pairs_total(players)
     options = []
     for c in suggestions:
         text = whatsapp_text(day, c)
@@ -482,14 +502,23 @@ def as_json(day: str, suggestions: list[Candidate], warnings: list[str]) -> str:
             "blue": sorted((p.name for p in c.blue), key=normalize),
             "whatsapp_text": text,
             "whatsapp_link": whatsapp_link(text),
+            "balance": balance_json(c, total_pairs),
         })
-    return json.dumps({"date": day, "ratings_warnings": warnings, "options": options},
+    not_rated = [{"name": p.name,
+                  "how": (f"estimated tier {p.tier:g} from {p.played} matches" if p.tier_source == "estimated"
+                          else "new, counted as average")}
+                 for p in players if p.tier_source != "rated"]
+    return json.dumps({"date": day, "date_label": nice_date(day), "players": len(players),
+                       "ratings_warnings": warnings, "not_rated": not_rated, "options": options},
                       ensure_ascii=False, indent=2)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Suggest balanced Red/Blue futsal teams.")
     parser.add_argument("--players", help="comma-separated names (default: the upcoming list in matches.txt)")
+    parser.add_argument("--matches", type=Path, help="match file (default: matches.txt next to this script)")
+    parser.add_argument("--ratings", type=Path, help="ratings file (default: PLAYER_RATINGS secret or ratings.txt)")
+    parser.add_argument("--date", help="game date YYYY-MM-DD (with --players, overrides the date in the match file)")
     parser.add_argument("--json", action="store_true", help="machine-readable output for a scheduler")
     return parser.parse_args(argv)
 
@@ -497,15 +526,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        matches, upcoming = parse_match_file(DEFAULT_MATCHES.read_text(encoding="utf-8"))
+        matches, upcoming = parse_match_file((args.matches or DEFAULT_MATCHES).read_text(encoding="utf-8"))
         if args.players:
             names = [n.strip() for n in args.players.split(",") if n.strip()]
-            day = upcoming[0] if upcoming else Date.today().isoformat()
+            day = args.date or (upcoming[0] if upcoming else Date.today().isoformat())
         elif upcoming:
             day, names = upcoming
         else:
             raise TeamError("No upcoming player list in matches.txt; pass --players.")
-        ratings, warnings, source = load_ratings()
+        ratings, warnings, source = load_ratings(args.ratings)
         players = build_players(names, player_history(matches), ratings)
         suggestions = suggest(players, played_together(matches))
     except (TeamError, OSError) as error:
@@ -513,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     sys.stdout.reconfigure(encoding="utf-8")
     if args.json:
-        print(as_json(day, suggestions, warnings))
+        print(as_json(day, suggestions, warnings, players))
     else:
         print(report(day, players, suggestions, source, warnings), end="")
     return 0
