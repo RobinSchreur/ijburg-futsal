@@ -92,12 +92,15 @@ class TeamTests(unittest.TestCase):
         self.assertLess(zoe.ppm, 2.0)  # raw would be 3.00 from a single win
         self.assertGreater(zoe.ppm, 1.0)
 
-    def test_json_output_has_only_the_teams(self):
-        _, options = run(["Ann", "Bob", "Cid", "Dan", "Eve", "Fay"])
-        data = json.loads(mt.as_json("2026-11-25", options, []))
+    def test_json_output_has_only_teams_and_team_totals(self):
+        players, options = run(["Ann", "Bob", "Cid", "Dan", "Eve", "Fay"])
+        data = json.loads(mt.as_json("2026-11-25", options, [], players))
         self.assertEqual(len(data["options"]), 3)
         first = data["options"][0]
-        self.assertEqual(set(first), {"red", "blue", "whatsapp_text", "whatsapp_link"})
+        self.assertEqual(set(first), {"red", "blue", "whatsapp_text", "whatsapp_link", "balance"})
+        self.assertEqual(set(first["balance"]["red"]), {
+            "strength", "defenders", "strikers", "ppm", "gdpm", "newcomers",
+            "appearances", "played_together_before"})
         self.assertTrue(first["whatsapp_link"].startswith("https://wa.me/?text="))
 
     def test_whatsapp_message_never_contains_ratings(self):
