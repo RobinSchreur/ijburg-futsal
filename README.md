@@ -78,6 +78,19 @@ python3 sunday_check.py --json   # for a scheduled email
 python3 -m unittest test_sunday_check
 ```
 
+## Find first-timers
+
+`newcomers.py` lists who on the next Meetup event (going list and waitlist) is
+coming for the first time, using Meetup's "First event" flag. If Meetup does not
+return that flag, it falls back to names that are not in `matches.txt`. With
+`--json` it also renders a ready-to-send email (subject, HTML and plain text).
+
+```bash
+python3 newcomers.py                 # email text
+python3 newcomers.py --json [--test] # for the scheduled Monday email
+python3 -m unittest test_newcomers
+```
+
 ## Add player photos
 
 Place each photo in the [`avatars`](avatars) folder and name it `<player name>.jpg`. The name must match `matches.txt` exactly—for example, `Daniel Bradburn.jpg`. Square images work best. Missing photos fall back to the player’s initials.
