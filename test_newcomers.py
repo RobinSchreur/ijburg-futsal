@@ -56,6 +56,11 @@ class RenderTests(unittest.TestCase):
         self.assertIn('href="https://wa.me/?text=Hi%20Bo', email["html"])
         self.assertIn("Send to Bo on WhatsApp", email["html"])
         self.assertIn("Phone: +31612345678", email["text"])
+        self.assertIn('href="tel:+31612345678"', email["html"])
+        self.assertIn("No phone number found", email["html"])  # for Bo
+        self.assertIn("Phone: not found", email["text"])
+        for p in r["newcomers"]:
+            self.assertNotIn("3161234", p["message"])  # the number is never in the message itself
         self.assertIn("WhatsApp: https://wa.me/?text=Hi%20Bo", email["text"])
 
     def test_first_timers_listed_with_profile_and_spot(self):

@@ -236,12 +236,16 @@ def render(r: dict[str, Any], test: bool = False) -> dict[str, str]:
                 note = grey("<i>This name also appears in past matches - maybe a new Meetup account.</i>")
             first = escape(p["name"].split()[0])
             if p.get("phone"):
-                contact = grey(f'Phone: +{escape(p["phone"])}')
+                contact = (f'<div style="margin-top:6px;font-size:16px">&#128222; <b>'
+                           f'<a href="tel:+{escape(p["phone"])}" style="color:#1a1a1a;text-decoration:none">'
+                           f'+{escape(p["phone"])}</a></b></div>'
+                           + grey("Save this number in your phone, then tap the button to send the message."))
                 button = f"&#128172; WhatsApp {first}"
             else:
-                contact = grey("No phone number from Meetup. Tap the button and pick their chat "
-                               "(first-timers are asked to send their number on WhatsApp), or send "
-                               "the message on Meetup.")
+                contact = (f'<div style="margin-top:6px;font-size:15px;color:#9a3412"><b>&#9888; No phone '
+                           f'number found.</b> Look it up (Meetup RSVP answer, or their WhatsApp message to '
+                           f'you) and save it, then tap the button and pick their chat. Or send the message '
+                           f'on Meetup.</div>')
                 button = f"&#128172; Send to {first} on WhatsApp"
             message = escape(p.get("message", "")).replace("\n", "<br>")
             items.append(
@@ -299,8 +303,7 @@ def render(r: dict[str, Any], test: bool = False) -> dict[str, str]:
         lines.append("Get in touch before Wednesday: check they are really coming and what level they play.")
         for p in r["newcomers"]:
             lines += ["", f"- {p['name']}: {where_text(p, r)} - {p['profile_url']}"]
-            if p.get("phone"):
-                lines.append(f"  Phone: +{p['phone']}")
+            lines.append(f"  Phone: +{p['phone']}" if p.get("phone") else "  Phone: not found - look it up first")
             if p.get("message"):
                 lines += ["  Message:", *("  " + line for line in p["message"].split("\n"))]
                 lines.append(f"  WhatsApp: {p['whatsapp_link']}")
