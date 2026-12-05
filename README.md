@@ -84,6 +84,11 @@ python3 -m unittest test_sunday_check
 coming for the first time, using Meetup's "First event" flag. If Meetup does not
 return that flag, it falls back to names that are not in `matches.txt`. With
 `--json` it also renders a ready-to-send email (subject, HTML and plain text).
+For each first-timer the email has a welcome message asking them to confirm and
+describe their level, plus a WhatsApp button with that message. Phone numbers
+(the event's RSVP answer) are only visible to a logged-in organizer: set
+`MEETUP_TOKEN` to a Meetup OAuth access token to use them. Without it, the
+WhatsApp button opens the message and you pick the chat yourself.
 
 ```bash
 python3 newcomers.py                 # email text

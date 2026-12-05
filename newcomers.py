@@ -14,9 +14,12 @@ import argparse
 from datetime import date as Date, datetime
 from html import escape
 import json
+import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
+from urllib.parse import quote
 
 import scrape_meetup as meetup
 from make_teams import TeamError, nice_date, normalize, parse_match_file
@@ -39,19 +42,49 @@ query Newcomers($eventId: ID!, $first: Int, $after: String, $filter: RsvpFilter)
 """
 
 
-def fetch(event_id: str, statuses: tuple[str, ...], with_flag: bool) -> list[dict[str, Any]]:
+# Field sets tried in order. The RSVP answer (the event asks first-timers for their
+# phone number) and the member's phone number are only returned to a logged-in
+# organizer, i.e. when MEETUP_TOKEN holds an OAuth access token; otherwise they are null.
+FIELDS = ("isFirstEvent answer { text } member { phoneNumberE164 }", "isFirstEvent", "")
+
+PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+
+
+def phone_digits(*texts: str | None) -> str | None:
+    """International phone number as digits only (for wa.me), or None.
+
+    Dutch numbers without a country code (06...) get +31.
+    """
+    for text in texts:
+        for raw in PHONE_RE.findall(text or ""):
+            digits = re.sub(r"\D", "", raw)
+            if raw.startswith("+"):
+                pass
+            elif digits.startswith("00"):
+                digits = digits[2:]
+            elif digits.startswith("06") and len(digits) == 10:
+                digits = "31" + digits[1:]
+            elif digits.startswith("6") and len(digits) == 9:
+                digits = "31" + digits
+            if 10 <= len(digits) <= 15:
+                return digits
+    return None
+
+
+def fetch(event_id: str, statuses: tuple[str, ...], fields: str) -> list[dict[str, Any]]:
     endpoint = meetup.graphql_url(meetup.DEFAULT_EVENTS_URL)
+    token = os.environ.get("MEETUP_TOKEN") or None
     people: list[dict[str, Any]] = []
     seen: set[str] = set()
     after: str | None = None
     while True:
         payload = {
             "operationName": "Newcomers",
-            "query": QUERY % ("isFirstEvent" if with_flag else ""),
+            "query": QUERY % fields,
             "variables": {"eventId": event_id, "first": meetup.RSVPS_PER_PAGE,
                           "after": after, "filter": {"rsvpStatus": list(statuses)}},
         }
-        result = meetup.request_json(endpoint, payload)
+        result = meetup.request_json(endpoint, payload, token)
         if result.get("errors"):
             msg = "; ".join(e.get("message", "Unknown error") for e in result["errors"])
             raise meetup.ScrapeError(f"Meetup GraphQL error: {msg}")
@@ -63,8 +96,10 @@ def fetch(event_id: str, statuses: tuple[str, ...], with_flag: bool) -> list[dic
                 name = node["member"]["name"].strip()
                 if name and member_id not in seen:
                     seen.add(member_id)
+                    answer = (node.get("answer") or {}).get("text")
                     people.append({"name": name, "member_id": member_id,
-                                   "first_event": node.get("isFirstEvent") if with_flag else None})
+                                   "first_event": node.get("isFirstEvent") if "isFirstEvent" in fields else None,
+                                   "phone": phone_digits(answer, node["member"].get("phoneNumberE164"))})
             info = rsvps["pageInfo"]
         except (KeyError, TypeError, AttributeError) as error:
             raise meetup.ScrapeError("Meetup returned an unexpected RSVP response") from error
@@ -73,6 +108,27 @@ def fetch(event_id: str, statuses: tuple[str, ...], with_flag: bool) -> list[dic
         after = info.get("endCursor")
         if not after:
             raise meetup.ScrapeError("Meetup indicated another RSVP page but returned no cursor")
+
+
+def invite_text(p: dict[str, Any], day: str) -> str:
+    """Friendly WhatsApp/Meetup message to a first-timer."""
+    first = p["name"].split()[0]
+    d = Date.fromisoformat(day)
+    when = f"this Wednesday ({d.day} {d:%B})"
+    if p["list"] == "going":
+        intro = f"I see you signed up for our futsal game {when}. Can you confirm you're coming?"
+    else:
+        intro = (f"I see you're on the waitlist for our futsal game {when}. If a spot opens up, "
+                 "would you still be able to come?")
+    return (f"Hi {first}, welcome to Futsal IJburg! {intro}\n\n"
+            "Could you also tell us a bit about your level? Do you play football or futsal "
+            "regularly (in a club, or just for fun), and for how long? That helps us make "
+            "balanced teams.\n\nSee you on Wednesday!")
+
+
+def whatsapp_to(phone: str | None, text: str) -> str:
+    """wa.me link to a number, or one where you pick the contact yourself."""
+    return f"https://wa.me/{phone or ''}?text=" + quote(text, safe="")
 
 
 def known_players(matches_text: str) -> list[str]:
@@ -89,13 +145,17 @@ def check() -> dict[str, Any]:
     limit = event.get("maxTickets") or DEFAULT_TARGET
 
     flag_error = None
-    try:
-        going = fetch(event_id, ("YES", "ATTENDED"), True)
-        waitlist = fetch(event_id, ("WAITLIST",), True)
-    except meetup.ScrapeError as error:  # flag not available: fall back to names only
-        flag_error = str(error)
-        going = fetch(event_id, ("YES", "ATTENDED"), False)
-        waitlist = fetch(event_id, ("WAITLIST",), False)
+    for fields in FIELDS:
+        try:
+            going = fetch(event_id, ("YES", "ATTENDED"), fields)
+            waitlist = fetch(event_id, ("WAITLIST",), fields)
+            break
+        except meetup.ScrapeError as error:  # try with fewer fields
+            if not fields:
+                raise
+            if "isFirstEvent" in fields and fields != FIELDS[1]:
+                continue
+            flag_error = str(error)
     everyone = going + waitlist
     flag_available = flag_error is None and all(p["first_event"] is not None for p in everyone)
     if flag_error is None and not flag_available:
@@ -108,6 +168,9 @@ def check() -> dict[str, Any]:
             p["played_before"] = any(same_person(normalize(p["name"]), k) for k in known)
             p["profile_url"] = PROFILE_URL.format(p["member_id"])
             p["new"] = bool(p["first_event"]) if flag_available else not p["played_before"]
+            if p["new"]:
+                p["message"] = invite_text(p, day)
+                p["whatsapp_link"] = whatsapp_to(p["phone"], p["message"])
 
     return {
         "date": day,
@@ -171,11 +234,29 @@ def render(r: dict[str, Any], test: bool = False) -> dict[str, str]:
             note = ""
             if r["flag_available"] and p["played_before"]:
                 note = grey("<i>This name also appears in past matches - maybe a new Meetup account.</i>")
+            first = escape(p["name"].split()[0])
+            if p.get("phone"):
+                contact = grey(f'Phone: +{escape(p["phone"])}')
+                button = f"&#128172; WhatsApp {first}"
+            else:
+                contact = grey("No phone number from Meetup. Tap the button and pick their chat "
+                               "(first-timers are asked to send their number on WhatsApp), or send "
+                               "the message on Meetup.")
+                button = f"&#128172; Send to {first} on WhatsApp"
+            message = escape(p.get("message", "")).replace("\n", "<br>")
             items.append(
-                f'<div style="padding:8px 0;border-bottom:1px solid #e5e7eb">'
-                f'<b>{escape(p["name"])}</b>{grey(where_text(p, r))}{note}'
+                f'<div style="padding:12px 0;border-bottom:1px solid #e5e7eb">'
+                f'<b>{escape(p["name"])}</b>{grey(where_text(p, r))}{note}{contact}'
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+                f'style="margin:8px 0"><tr><td bgcolor="#f3f4f6" style="background-color:#f3f4f6;'
+                f'border-radius:8px;padding:10px;font-size:14px;color:#1a1a1a">{message}</td></tr></table>'
+                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+                f'style="margin:4px 0 8px"><tr><td align="center" bgcolor="#25D366" style="background-color:'
+                f'#25D366;border:2px solid #128C7E;border-radius:8px;padding:12px"><a href="'
+                f'{escape(p.get("whatsapp_link", ""))}" style="color:#0b3d2e;font-weight:bold;font-size:17px;'
+                f'text-decoration:none;display:block">{button}</a></td></tr></table>'
                 f'<a href="{escape(p["profile_url"])}" style="color:#1565c0;text-decoration:underline;'
-                f'font-size:14px">Meetup profile</a></div>')
+                f'font-size:14px">Meetup profile (to message on Meetup)</a></div>')
         rows.append(card('<div style="font-weight:bold;font-size:18px;margin-bottom:4px">First-timers</div>'
                          + "".join(items)))
     else:
@@ -205,7 +286,7 @@ def render(r: dict[str, Any], test: bool = False) -> dict[str, str]:
         f'<div style="margin-top:14px"><a href="{escape(r["event_url"])}" style="color:#1565c0;'
         f'text-decoration:underline">Open the Meetup event</a></div>'))
     rows.append(f'<tr><td style="{FONT};color:#6b7280;font-size:12px;padding:4px 4px 0">'
-                'Weekly newcomer check for IJburg futsal, sent on Monday.</td></tr>')
+                'Weekly newcomer check for IJburg futsal.</td></tr>')
 
     html = ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">'
             '<tr><td bgcolor="#f4f5f7" style="background-color:#f4f5f7;padding:16px">'
@@ -217,7 +298,12 @@ def render(r: dict[str, Any], test: bool = False) -> dict[str, str]:
     if n:
         lines.append("Get in touch before Wednesday: check they are really coming and what level they play.")
         for p in r["newcomers"]:
-            lines.append(f"- {p['name']}: {where_text(p, r)} - {p['profile_url']}")
+            lines += ["", f"- {p['name']}: {where_text(p, r)} - {p['profile_url']}"]
+            if p.get("phone"):
+                lines.append(f"  Phone: +{p['phone']}")
+            if p.get("message"):
+                lines += ["  Message:", *("  " + line for line in p["message"].split("\n"))]
+                lines.append(f"  WhatsApp: {p['whatsapp_link']}")
     else:
         lines.append("Everyone signed up or on the waitlist has been to an event before.")
     if not r["flag_available"]:

@@ -93,9 +93,13 @@ class NextDataParser(HTMLParser):
         return "".join(self.parts)
 
 
-def request_json(url: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def request_json(
+    url: str, payload: dict[str, Any] | None = None, token: str | None = None
+) -> dict[str, Any]:
     data = json.dumps(payload).encode() if payload is not None else None
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if data is not None:
         headers["Content-Type"] = "application/json"
 
